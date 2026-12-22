@@ -22,7 +22,7 @@ impl Config {
             })?;
 
         let model = env::var("NEXUS_MODEL")
-            .unwrap_or_else(|_| "llama-3.3-70b-versatile".to_string());
+            .unwrap_or_else(|_| "openai/gpt-oss-120b".to_string());
 
         let api_url = env::var("NEXUS_API_URL")
             .unwrap_or_else(|_| "https://api.groq.com/openai/v1/chat/completions".to_string());

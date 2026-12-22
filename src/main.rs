@@ -1,43 +1,86 @@
+use std::env;
+use std::path::Path;
+use std::process;
+
 mod config;
-mod llm;
 mod fs_writer;
+mod llm;
 
-use config::Config;
-use llm::LlmClient;
+struct CliArgs {
+    prompt: String,
+    out: Option<String>,
+}
 
-fn main() {
-    let prompt = std::env::args()
-        .skip(1)
-        .collect::<Vec<_>>()
-        .join(" ");
+fn parse_args() -> Result<CliArgs, String> {
+    let mut args = env::args().skip(1);
+    let mut out: Option<String> = None;
+    let mut prompt_parts: Vec<String> = Vec::new();
 
-    if prompt.trim().is_empty() {
-        eprintln!("Uso: nexus \"tu instrucción\"");
-        std::process::exit(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--out" => {
+                let path = args
+                    .next()
+                    .ok_or_else(|| "Falta la ruta después de --out.".to_string())?;
+                out = Some(path);
+            }
+            _ => prompt_parts.push(arg),
+        }
     }
 
-    let cfg = match Config::load() {
-        Ok(c) => c,
-        Err(err) => {
-            eprintln!("Error de configuración: {err}");
-            std::process::exit(1);
-        }
-    };
+    let prompt = prompt_parts.join(" ").trim().to_string();
+    if prompt.is_empty() {
+        return Err("Uso: nexus [--out ruta/archivo.md] \"tu prompt\"".to_string());
+    }
 
-    let client = match LlmClient::new(cfg) {
+    Ok(CliArgs { prompt, out })
+}
+
+fn main() {
+    let cli = match parse_args() {
         Ok(c) => c,
         Err(err) => {
             eprintln!("{err}");
-            std::process::exit(1);
+            process::exit(1);
         }
     };
 
-    let system_prompt = "Eres Nexus, un asistente técnico conciso y directo.";
-    match client.complete(system_prompt, &prompt) {
-        Ok(respuesta) => println!("{respuesta}"),
-        Err(err) => {
-            eprintln!("{err}");
-            std::process::exit(1);
+    let cfg = config::Config::load().unwrap_or_else(|e| {
+        eprintln!("Error de configuración: {e}");
+        process::exit(1);
+    });
+
+    let client = llm::LlmClient::new(cfg).unwrap_or_else(|e| {
+        eprintln!("Error inicializando el cliente LLM: {e}");
+        process::exit(1);
+    });
+
+    let system_prompt = "Eres Nexus, un asistente creativo y técnico para el desarrollo del videojuego Ataraxia Soul.";
+
+    let response = client.complete(system_prompt, &cli.prompt).unwrap_or_else(|e| {
+        eprintln!("Error al consultar el LLM: {e}");
+        process::exit(1);
+    });
+
+    println!("{response}");
+
+    if let Some(out_path) = cli.out {
+        let base_dir = Path::new(".");
+        match fs_writer::write_project_file(base_dir, &out_path, &response, true, true) {
+            Ok(report) => {
+                println!(
+                    "Guardado en {} ({} bytes)",
+                    report.path.display(),
+                    report.bytes_written
+                );
+                if let Some(bak) = report.backup_path {
+                    println!("Respaldo creado en {}", bak.display());
+                }
+            }
+            Err(err) => {
+                eprintln!("No se pudo escribir el archivo: {err}");
+                process::exit(1);
+            }
         }
     }
 }
