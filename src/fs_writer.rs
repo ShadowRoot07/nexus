@@ -1,49 +1,101 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-/// Valida que `rel_path` sea una ruta relativa limpia y segura dentro de `base_dir`.
-pub fn resolve_safe_path(base_dir: &Path, rel_path: &str) -> Result<PathBuf, String> {
-    if rel_path.trim().is_empty() {
-        return Err("La ruta no puede estar vacía.".to_string());
+#[derive(Debug)]
+pub struct WriteReport {
+    pub path: PathBuf,
+    pub backup_path: Option<PathBuf>,
+    pub bytes_written: usize,
+}
+
+pub fn write_project_file(
+    base_dir: &Path,
+    relative_path: &str,
+    content: &str,
+    overwrite: bool,
+    create_backup: bool,
+) -> Result<WriteReport, String> {
+    let base_canonical = fs::canonicalize(base_dir)
+        .map_err(|e| format!("No se pudo resolver el directorio base: {e}"))?;
+
+    let rel = Path::new(relative_path);
+    if rel.is_absolute() {
+        return Err("No se permiten rutas absolutas en write_project_file.".to_string());
     }
 
-    let candidate = Path::new(rel_path);
-
-    for component in candidate.components() {
-        match component {
-            Component::Normal(_) => {}
-            Component::CurDir => {}
-            Component::ParentDir => {
-                return Err("Ruta rechazada: no se permiten segmentos '..'.".to_string());
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return Err("Ruta rechazada: solo se permiten rutas relativas.".to_string());
-            }
+    for comp in rel.components() {
+        if matches!(comp, Component::ParentDir) {
+            return Err("Ruta inválida: no se permite salir del proyecto con '..'.".to_string());
         }
     }
 
-    let full_path = base_dir.join(candidate);
+    let target_path = base_canonical.join(rel);
 
-    if !full_path.starts_with(base_dir) {
-        return Err("Ruta rechazada: la ruta final queda fuera del directorio base.".to_string());
-    }
-
-    Ok(full_path)
-}
-
-/// Crea el directorio del proyecto de forma segura y devuelve su ruta final.
-pub fn init_project_dir(base_dir: &Path, project_name: &str) -> Result<PathBuf, String> {
-    let target_dir = resolve_safe_path(base_dir, project_name)?;
-
-    if target_dir.exists() {
+    if target_path.exists() && !overwrite {
         return Err(format!(
-            "El destino '{}' ya existe.",
-            target_dir.display()
+            "El archivo '{}' ya existe y overwrite=false.",
+            target_path.display()
         ));
     }
 
-    fs::create_dir_all(&target_dir)
-        .map_err(|e| format!("No se pudo crear la carpeta '{}': {}", target_dir.display(), e))?;
+    if let Some(parent) = target_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Error creando carpetas para '{}': {e}", parent.display()))?;
+    }
 
-    Ok(target_dir)
+    let mut backup_path = None;
+    if target_path.exists() && create_backup {
+        let mut bak = target_path.as_os_str().to_os_string();
+        bak.push(".bak");
+        let bak_path = PathBuf::from(bak);
+
+        fs::copy(&target_path, &bak_path)
+            .map_err(|e| format!("Error creando respaldo '{}': {e}", bak_path.display()))?;
+
+        backup_path = Some(bak_path);
+    }
+
+    fs::write(&target_path, content.as_bytes())
+        .map_err(|e| format!("Error escribiendo '{}': {e}", target_path.display()))?;
+
+    Ok(WriteReport {
+        path: target_path,
+        backup_path,
+        bytes_written: content.len(),
+    })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env::temp_dir;
+
+    #[test]
+    fn rejects_parent_dir_escape() {
+        let base = temp_dir().join("nexus_fs_escape_test");
+        let _ = fs::create_dir_all(&base);
+
+        let err = write_project_file(&base, "../escape.txt", "x", true, false).unwrap_err();
+        assert!(err.contains(".."));
+    }
+
+    #[test]
+    fn creates_bak_when_overwriting() {
+        let base = temp_dir().join("nexus_fs_bak_test");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let first = write_project_file(&base, "docs/lore.md", "v1", true, true).unwrap();
+        assert!(first.backup_path.is_none());
+
+        let second = write_project_file(&base, "docs/lore.md", "v2-nueva", true, true).unwrap();
+        let bak = second.backup_path.expect("debería existir .bak");
+        assert!(bak.exists());
+        assert_eq!(fs::read_to_string(&bak).unwrap(), "v1");
+        assert_eq!(fs::read_to_string(&second.path).unwrap(), "v2-nueva");
+        assert_eq!(second.bytes_written, 8);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}
+
