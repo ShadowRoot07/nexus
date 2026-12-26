@@ -51,7 +51,7 @@ impl Config {
                     && !val.is_empty()
                 {
                     return Ok(val.to_string());
-                }
+                }                
             }
         }
         Err(())

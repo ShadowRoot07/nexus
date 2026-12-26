@@ -1,4 +1,5 @@
-use std::fs;
+﻿use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug)]
@@ -25,7 +26,7 @@ pub fn write_project_file(
 
     for comp in rel.components() {
         if matches!(comp, Component::ParentDir) {
-            return Err("Ruta inválida: no se permite salir del proyecto con '..'.".to_string());
+            return Err("Ruta invalida: no se permite salir del proyecto con '..'.".to_string());
         }
     }
 
@@ -65,6 +66,37 @@ pub fn write_project_file(
     })
 }
 
+pub fn append_context_entry(
+    base_dir: &Path,
+    relative_path: &str,
+    entry: &str,
+) -> Result<PathBuf, String> {
+    let base_canonical = fs::canonicalize(base_dir)
+        .map_err(|e| format!("No se pudo resolver el directorio base: {e}"))?;
+
+    let rel = Path::new(relative_path);
+    if rel.is_absolute() || rel.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err("Ruta de contexto invalida.".to_string());
+    }
+
+    let target_path = base_canonical.join(rel);
+    if let Some(parent) = target_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Error creando carpetas para '{}': {e}", parent.display()))?;
+    }
+
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&target_path)
+        .map_err(|e| format!("Error abriendo '{}': {e}", target_path.display()))?;
+
+    writeln!(file, "\n---\n{entry}\n")
+        .map_err(|e| format!("Error escribiendo en '{}': {e}", target_path.display()))?;
+
+    Ok(target_path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,7 +121,7 @@ mod tests {
         assert!(first.backup_path.is_none());
 
         let second = write_project_file(&base, "docs/lore.md", "v2-nueva", true, true).unwrap();
-        let bak = second.backup_path.expect("debería existir .bak");
+        let bak = second.backup_path.expect("deberia existir .bak");
         assert!(bak.exists());
         assert_eq!(fs::read_to_string(&bak).unwrap(), "v1");
         assert_eq!(fs::read_to_string(&second.path).unwrap(), "v2-nueva");
@@ -98,4 +130,3 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 }
-
